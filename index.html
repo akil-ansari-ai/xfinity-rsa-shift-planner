@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Xfinity RSA Shift Planner</title>
+<meta name="description" content="An interactive shift-planning web app that builds each retail associate's daily task plan from their schedule. Built by Akil Ansari with AI tools." />
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.3.1",
+    "react-dom/client": "https://esm.sh/react-dom@18.3.1/client?external=react",
+    "lucide-react": "https://esm.sh/lucide-react@0.469.0?external=react"
+  }
+}
+</script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; background: #F6F2FC; }
+  #root { min-height: 100vh; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-type="module" data-presets="react">
+import React, { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Check, Clock, Truck, Coffee, Lock, ChevronLeft, ChevronRight,
+  Plus, Trash2, CalendarDays, ListChecks, AlertCircle, Boxes,
+  ClipboardList, Sparkles, PackageOpen, RotateCcw, Users,
+} from "lucide-react";
+/* ------------------------------------------------------------------ *
+ *  Xfinity RSA Shift Planner — TRIO edition (Akil + Justin + Dasja)
+ * ------------------------------------------------------------------ */
+const C = {
+  ink: "#1c1230", plum: "#2c1846", violet: "#6E2BD9", violet2: "#8B5CF6",
+  accent: "#A855F7", surface: "#F6F2FC", card: "#FFFFFF", line: "#EBE3F7",
+  muted: "#726a85", green: "#15A34A", amber: "#E08A00", red: "#DC2654",
+  wash: "#F2EAFC", inkSoft: "#4a3a63",
+};
+const PEOPLE = ["Akil", "Justin", "Dasja"];
+const PCOLOR = {
+  Akil: { fg: "#6E2BD9", bg: "#EFE7FB", bar: "#6E2BD9" },
+  Justin: { fg: "#0E8C8A", bg: "#DCF1EF", bar: "#0E8C8A" },
+  Dasja: { fg: "#BE185D", bg: "#FBE3EE", bar: "#BE185D" },
+};
+const SEED_AKIL = [];  // starts empty — add shifts in the Schedule tab
+const OPENING = [
+  "Pack / unpack BOPIS",
+  "Check & restock kiosk / printer paper",
+  "Ensure kiosks are ready for customer use",
+  "Demo devices powered on & functional",
+  "Workstations clean & organized",
+  "Front-of-store cleaned — counters, displays, entrance",
+];
+const MID = [
+  "Restock accessories / equipment as inventory runs low",
+  "Keep demo units organized & presentable",
+  "Monitor kiosk / printer paper, refill if needed",
+  "Organize backroom for easy access",
+  "Check BOPIS queue & assist if needed",
+  "Replenish bags, receipt paper & store supplies",
+];
+const CLOSING = [
+  "Restock kiosk / printer paper for next day",
+  "Stock equipment & supplies for next day — bags, receipt paper, accessories",
+  "Restart workstations, ready for open",
+  "All demo devices properly placed / secured",
+  "Organize & secure inventory / backroom",
+  "Return all items to proper locations",
+  "Pack / unpack BOPIS",
+];
+const CLOSEOUT = [
+  "Take everything back to inventory — wires, cables, remotes, equipment",
+  "Lock all the doors",
+  "Pull down the shutters",
+  "Put the iPad on charge",
+  "Clock out",
+];
+const BREAK_STEPS = [
+  "Message the team on Teams before your break",
+  "Put the iPad on charge during your break",
+];
+const REACTIVE = [
+  "Check everyone into the queue",
+  "Process customer returns (take equipment off accounts)",
+  "Disconnect customer accounts",
+  "Data transfer phone-to-phone",
+  "SIM activation",
+  "Reset customer devices",
+  "Setup customer devices",
+  "Help with device-related issues",
+  "Apply accessories (e.g. screen protectors)",
+];
+/* ---------- helpers ---------- */
+const toMin = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+const fmt = (min) => {
+  let h = Math.floor(min / 60), m = min % 60;
+  const ap = h >= 12 ? "PM" : "AM"; let hh = h % 12; if (hh === 0) hh = 12;
+  return hh + ":" + String(m).padStart(2, "0") + " " + ap;
+};
+const isoOf = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+const dateOf = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
+const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DOWLONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const round15 = (x) => Math.round(x / 15) * 15;
+const storeHours = (wd) => (wd === 0 ? { open: 720, close: 1020 } : { open: 600, close: 1140 });
+const cutoffOf = (wd) => (wd === 0 ? 990 : 1110);
+const isLastTuesday = (d) => { if (d.getDay() !== 2) return false; const n = new Date(d); n.setDate(n.getDate() + 7); return n.getMonth() !== d.getMonth(); };
+const seq = (s, step, max) => { const r = []; for (let t = s; t <= max; t += step) r.push(t); return r; };
+const nowHHMM = () => { const n = new Date(); return fmt(n.getHours() * 60 + n.getMinutes()); };
+/* ---------- storage ---------- */
+const mem = {};
+async function sget(key) {
+  try { if (!window.storage) return key in mem ? mem[key] : null;
+    const r = await window.storage.get(key); return r ? JSON.parse(r.value) : null;
+  } catch { return key in mem ? mem[key] : null; }
+}
+async function sset(key, val) {
+  mem[key] = val;
+  try { if (window.storage) await window.storage.set(key, JSON.stringify(val)); } catch {}
+}
+async function clearAll() {
+  Object.keys(mem).forEach((k) => { if (k.startsWith("rsa3v2_")) delete mem[k]; });
+  try { if (window.storage) { const r = await window.storage.list("rsa3v2_"); if (r && r.keys) for (const k of r.keys) { try { await window.storage.delete(k); } catch {} } } } catch {}
+}
+/* ---------- plan builder (assigns owners across present people) ---------- */
+function buildDay(entries, date) {
+  const wd = date.getDay();
+  const { open, close } = storeHours(wd);
+  const cutoff = cutoffOf(wd);
+  const present = [];
+  for (const name of PEOPLE) { const e = entries[name]; if (e) present.push({ name, start: toMin(e.start), end: toMin(e.end) }); }
+  if (!present.length) return null;
+  const opener = present.reduce((a, b) => (b.start < a.start ? b : a));
+  const closer = present.reduce((a, b) => (b.end > a.end ? b : a));
+  const presentAt = (t) => present.filter((p) => t >= p.start && t <= p.end);
+  const isCount = wd === 2 && opener.start <= open;
+  const fullCount = isCount && isLastTuesday(date);
+  const doShipout = (wd === 1 || wd === 3 || wd === 5) && opener.start <= open;
+  const tasks = [];
+  const push = (t) => tasks.push(t);
+  present.forEach((p) => push({ section: "start", id: "arr-" + p.name, owner: p.name, time: p.start, icon: "clock", label: "Clock in — arrive 10–15 min early" }));
+  if (doShipout) push({ section: "start", id: "shipout", owner: opener.name, time: opener.start, icon: "truck", label: "Process outbound shipping — pack devices for UPS" });
+  if (fullCount) push({ section: "start", id: "count", owner: opener.name, time: opener.start, icon: "scan", label: "FULL STORE COUNT — devices, SIMs, WiFi extenders + accessories" });
+  else if (isCount) push({ section: "start", id: "count", owner: opener.name, time: opener.start, icon: "scan", label: "Device count — devices, SIM cards, WiFi extenders" });
+  if (opener.start <= open) OPENING.forEach((t, i) => push({ section: "start", id: "o" + i, owner: opener.name, time: open, icon: "open", label: t }));
+  const checks = [];
+  let bo = seq(open, 60, cutoff); if (!bo.includes(cutoff)) bo.push(cutoff);
+  bo.forEach((t) => checks.push({ time: t, kind: "bopis", label: "BOPIS — pack & ready all online orders" }));
+  seq(open, 120, cutoff).forEach((t) => checks.push({ time: t, kind: "stock", label: "Stocking rack — keep the front rack full" }));
+  seq(open, 180, cutoff).forEach((t) => checks.push({ time: t, kind: "equip", label: "Equipment rack — clear returns to back inventory" }));
+  const order = { stock: 0, equip: 1, bopis: 2 };
+  const valid = checks.filter((c) => presentAt(c.time).length > 0).sort((a, b) => a.time - b.time || order[a.kind] - order[b.kind]);
+  let bal = 0;
+  valid.forEach((c) => {
+    const pa = presentAt(c.time); let owner;
+    if (pa.length === 1) owner = pa[0].name; else { owner = pa[bal % pa.length].name; bal++; }
+    push({ section: "timeline", id: c.kind + c.time, owner, time: c.time, kind: c.kind, label: c.label });
+  });
+  present.forEach((p) => {
+    const len = p.end - p.start;
+    const bks = wd === 0
+      ? [{ time: round15(p.start + len * 0.5), label: "15-min paid break" }]
+      : [{ time: round15(p.start + len * 0.22), label: "15-min paid break" },
+         { time: round15(p.start + len * 0.5), label: "Lunch — 30 min (unpaid)" },
+         { time: round15(p.start + len * 0.78), label: "15-min paid break" }];
+    bks.forEach((b, i) => {
+      const subs = BREAK_STEPS.map((s, j) => ({ id: "brk-" + p.name + "-" + i + "-" + j, owner: p.name, label: s }));
+      push({ section: "timeline", id: "brk-" + p.name + "-" + i, owner: p.name, time: b.time, kind: "break", label: p.name + " · " + b.label, subs });
+    });
+  });
+  MID.forEach((t, i) => push({ section: "anytime", id: "mid" + i, owner: present[i % present.length].name, label: t }));
+  present.forEach((p) => push({ section: "anytime", id: "dev-" + p.name, owner: p.name, label: "Keep your assigned iPad & iPhone clean" }));
+  if (closer.end >= close) {
+    CLOSING.forEach((t, i) => push({ section: "end", id: "cl" + i, owner: closer.name, label: t }));
+    CLOSEOUT.forEach((t, i) => push({ section: "closeout", id: "co" + i, owner: closer.name, label: t }));
+  }
+  const ownerIds = { Akil: [], Justin: [], Dasja: [] };
+  const allIds = [];
+  tasks.forEach((t) => {
+    allIds.push(t.id); if (ownerIds[t.owner]) ownerIds[t.owner].push(t.id);
+    if (t.subs) t.subs.forEach((s) => { allIds.push(s.id); if (ownerIds[s.owner]) ownerIds[s.owner].push(s.id); });
+  });
+  return { wd, present, opener, closer, open, close, cutoff, tasks, ownerIds, allIds };
+}
+const roleLabel = (e, date) => {
+  if (!e) return null;
+  const wd = date.getDay(); const { open, close } = storeHours(wd);
+  const s = toMin(e.start), en = toMin(e.end); const io = s <= open, ic = en >= close;
+  return io && ic ? "Open + Close" : io ? "Opening" : ic ? "Closing" : "Mid";
+};
+/* ================================================================== */
+function App() {
+  const [schedA, setSchedA] = useState(SEED_AKIL);
+  const [schedJ, setSchedJ] = useState([]);
+  const [schedD, setSchedD] = useState([]);
+  const [tab, setTab] = useState("today");
+  const todayISO = isoOf(new Date());
+  const [sel, setSel] = useState(todayISO);
+  const [done, setDone] = useState({});
+  const [user, setUser] = useState("Akil");
+  const [mineOnly, setMineOnly] = useState(false);
+  const [ups, setUps] = useState(null);
+  const [nowTick, setNowTick] = useState(Date.now());
+  const [toast, setToast] = useState(null);
+  useEffect(() => { (async () => {
+    const a = await sget("rsa3v2_sched_akil"); if (a && Array.isArray(a)) setSchedA(a);
+    const j = await sget("rsa3v2_sched_justin"); if (j && Array.isArray(j)) setSchedJ(j);
+    const d = await sget("rsa3v2_sched_dasja"); if (d && Array.isArray(d)) setSchedD(d);
+    const u = await sget("rsa3v2_user"); if (u) setUser(u);
+    const up = await sget("rsa3v2_ups"); if (up) setUps(up);
+  })(); }, []);
+  useEffect(() => { sset("rsa3v2_sched_akil", schedA); }, [schedA]);
+  useEffect(() => { sset("rsa3v2_sched_justin", schedJ); }, [schedJ]);
+  useEffect(() => { sset("rsa3v2_sched_dasja", schedD); }, [schedD]);
+  useEffect(() => { sset("rsa3v2_user", user); }, [user]);
+  useEffect(() => { (async () => { const d = await sget("rsa3v2_done_" + sel); setDone(d || {}); })(); }, [sel]);
+  useEffect(() => { const i = setInterval(() => setNowTick(Date.now()), 1000); return () => clearInterval(i); }, []);
+  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 2600); return () => clearTimeout(t); } }, [toast]);
+  const date = dateOf(sel);
+  const schedByName = { Akil: schedA, Justin: schedJ, Dasja: schedD };
+  const entryByName = { Akil: schedA.find((e) => e.date === sel), Justin: schedJ.find((e) => e.date === sel), Dasja: schedD.find((e) => e.date === sel) };
+  const anyEntry = entryByName.Akil || entryByName.Justin || entryByName.Dasja;
+  const plan = anyEntry ? buildDay(entryByName, date) : null;
+  const holiday = (entryByName.Akil && entryByName.Akil.holiday) || (entryByName.Justin && entryByName.Justin.holiday) || (entryByName.Dasja && entryByName.Dasja.holiday) || null;
+  const nowMin = sel === todayISO ? (() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); })() : null;
+  const toggle = (id) => setDone((p) => { const n = { ...p, [id]: p[id] ? null : { by: user, at: nowHHMM() } }; sset("rsa3v2_done_" + sel, n); return n; });
+  const prog = (name) => { const ids = plan ? plan.ownerIds[name] : []; return { d: ids.filter((id) => done[id]).length, t: ids.length }; };
+  const shiftDay = (delta) => { const d = dateOf(sel); d.setDate(d.getDate() + delta); setSel(isoOf(d)); };
+  /* manual schedule entry */
+  const setterFor = (who) => (who === "Akil" ? setSchedA : who === "Justin" ? setSchedJ : setSchedD);
+  const setDay = (who, iso, start, end) => {
+    setterFor(who)((prev) => {
+      const m = {}; prev.forEach((e) => (m[e.date] = e));
+      m[iso] = { ...(m[iso] || {}), date: iso, start, end };
+      return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
+    });
+  };
+  const clearDay = (who, iso) => setterFor(who)((prev) => prev.filter((e) => e.date !== iso));
+  const hardReset = async () => {
+    await clearAll();
+    setSchedA(SEED_AKIL); setSchedJ([]); setSchedD([]); setDone({}); setUps(null); setUser("Akil"); setMineOnly(false);
+    setSel(todayISO); setTab("today"); setToast("Reset to a brand-new planner");
+  };
+  const startTasks = plan ? plan.tasks.filter((t) => t.section === "start" && (!mineOnly || t.owner === user)).sort((a, b) => a.time - b.time) : [];
+  const anyTasks = plan ? plan.tasks.filter((t) => t.section === "anytime" && (!mineOnly || t.owner === user)) : [];
+  const endTasks = plan ? plan.tasks.filter((t) => t.section === "end" && (!mineOnly || t.owner === user)) : [];
+  const closeoutTasks = plan ? plan.tasks.filter((t) => t.section === "closeout" && (!mineOnly || t.owner === user)) : [];
+  const timelineTasks = plan ? plan.tasks.filter((t) => t.section === "timeline" && (!mineOnly || t.owner === user)) : [];
+  const tGroups = (() => { const g = {}; timelineTasks.forEach((t) => { (g[t.time] = g[t.time] || []).push(t); }); return Object.keys(g).map(Number).sort((a, b) => a - b).map((t) => ({ time: t, items: g[t] })); })();
+  return (
+    <div style={{ background: C.surface, minHeight: "100vh", color: C.ink, fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" }}>
+      <div style={{ maxWidth: 480, margin: "0 auto", paddingBottom: 96 }}>
+        <div style={{ position: "sticky", top: 0, zIndex: 20, background: "linear-gradient(160deg, " + C.plum + ", " + C.violet + ")", color: "#fff", padding: "14px 16px 12px", borderBottomLeftRadius: 22, borderBottomRightRadius: 22, boxShadow: "0 8px 24px rgba(44,24,70,.28)" }}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2" style={{ fontWeight: 800 }}>
+              <span style={{ display: "grid", placeItems: "center", width: 26, height: 26, borderRadius: 8, background: "rgba(255,255,255,.18)" }}><Users size={15} /></span>
+              RSA Shift Planner
+            </div>
+            <div style={{ fontSize: 11, opacity: .85, fontVariantNumeric: "tabular-nums" }}>{sel === todayISO ? "Now " + fmt(nowMin) : "Preview"}</div>
+          </div>
+          <div className="flex items-center justify-between" style={{ marginTop: 10 }}>
+            <button onClick={() => shiftDay(-1)} style={navBtn}><ChevronLeft size={18} /></button>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: 12, opacity: .82, fontWeight: 600 }}>{DOWLONG[date.getDay()]}</div>
+              <div style={{ fontSize: 18, fontWeight: 800 }}>{MON[date.getMonth()]} {date.getDate()}{holiday ? "  ·  " + holiday : ""}</div>
+            </div>
+            <button onClick={() => shiftDay(1)} style={navBtn}><ChevronRight size={18} /></button>
+          </div>
+          {sel !== todayISO && (
+            <button onClick={() => setSel(todayISO)} style={{ marginTop: 7, width: "100%", fontSize: 12, fontWeight: 600, color: "#fff", background: "rgba(255,255,255,.16)", border: "none", borderRadius: 10, padding: "5px 0", cursor: "pointer" }}>Jump to today</button>
+          )}
+          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+            {PEOPLE.map((name) => {
+              const e = entryByName[name];
+              const hasSched = schedByName[name].length > 0;
+              const p = prog(name);
+              const active = user === name;
+              const role = roleLabel(e, date);
+              return (
+                <button key={name} onClick={() => setUser(name)} style={{
+                  textAlign: "left", border: active ? "1.5px solid rgba(255,255,255,.9)" : "1.5px solid rgba(255,255,255,.12)",
+                  background: active ? "rgba(255,255,255,.16)" : "rgba(255,255,255,.06)", borderRadius: 12, padding: "7px 10px", cursor: "pointer", color: "#fff",
+                }}>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2" style={{ minWidth: 0 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: 999, background: active ? "#fff" : "rgba(255,255,255,.35)", flexShrink: 0 }} />
+                      <span style={{ fontWeight: 800, fontSize: 13.5 }}>{name}</span>
+                      {e ? <>
+                        <span style={{ fontSize: 10, fontWeight: 800, padding: "1px 6px", borderRadius: 999, background: "rgba(255,255,255,.22)" }}>{role}</span>
+                        <span style={{ fontSize: 11, opacity: .9, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(toMin(e.start))}–{fmt(toMin(e.end))}</span>
+                      </> : <span style={{ fontSize: 11, opacity: .8 }}>{hasSched ? "Off today" : "No schedule — upload it"}</span>}
+                    </div>
+                    {p.t > 0 && <span style={{ fontSize: 11, fontWeight: 700, fontVariantNumeric: "tabular-nums", marginLeft: 8 }}>{p.d}/{p.t}</span>}
+                  </div>
+                  {p.t > 0 && (
+                    <div style={{ height: 5, background: "rgba(255,255,255,.2)", borderRadius: 999, overflow: "hidden", marginTop: 5 }}>
+                      <div style={{ height: "100%", width: (p.t ? Math.round((p.d / p.t) * 100) : 0) + "%", background: p.d === p.t ? C.green : "#fff", borderRadius: 999, transition: "width .35s" }} />
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {ups && <UpsBanner ups={ups} now={nowTick} onDone={() => { const n = { ...ups, checkedBy: user, checkedAt: Date.now() }; setUps(n); sset("rsa3v2_ups", n); }} onClear={() => { setUps(null); sset("rsa3v2_ups", null); }} />}
+        <div style={{ padding: "14px 14px 0" }}>
+          {tab === "today" ? (
+            !plan ? <OffDay scheds={[schedA, schedJ, schedD]} todayISO={todayISO} sel={sel} onPick={setSel} onAdd={() => setTab("schedule")} /> : (
+              <>
+                <div className="flex items-center justify-between" style={{ marginBottom: 12, fontSize: 12.5 }}>
+                  <span style={{ color: C.muted }}>Using as <b style={{ color: PCOLOR[user].fg }}>{user}</b></span>
+                  <button onClick={() => setMineOnly((m) => !m)} style={{ display: "flex", alignItems: "center", gap: 6, border: "1px solid " + C.line, background: mineOnly ? C.wash : "#fff", color: mineOnly ? C.violet : C.muted, fontWeight: 700, borderRadius: 999, padding: "5px 12px", cursor: "pointer" }}>
+                    {mineOnly ? "Showing: just mine" : "Showing: everyone"}
+                  </button>
+                </div>
+                <Section icon={<ClipboardList size={16} />} title="Start of shift">
+                  {startTasks.map((t) => <Row key={t.id} item={t} val={done[t.id]} onToggle={() => toggle(t.id)} />)}
+                  {!startTasks.length && <Empty />}
+                </Section>
+                <Section icon={<Clock size={16} />} title="Through the day">
+                  {tGroups.map((g) => (
+                    <div key={g.time} className="flex" style={{ gap: 10, marginBottom: 4 }}>
+                      <div style={{ width: 62, flexShrink: 0, textAlign: "right", paddingTop: 11, fontSize: 12, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: (nowMin != null && g.time < nowMin) ? C.red : C.violet }}>{fmt(g.time)}</div>
+                      <div style={{ flex: 1, borderLeft: "2px solid " + C.line, paddingLeft: 10 }}>
+                        {g.items.map((it) => (
+                          <div key={it.id}>
+                            <Row item={it} val={done[it.id]} onToggle={() => toggle(it.id)} flush />
+                            {it.subs && <div style={{ marginLeft: 30, marginBottom: 6 }}>{it.subs.map((s) => <Row key={s.id} item={s} val={done[s.id]} onToggle={() => toggle(s.id)} sub flush />)}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {!tGroups.length && <Empty />}
+                </Section>
+                <Section icon={<Boxes size={16} />} title="Anytime / as needed">
+                  {anyTasks.map((t) => <Row key={t.id} item={t} val={done[t.id]} onToggle={() => toggle(t.id)} />)}
+                  {!anyTasks.length && <Empty />}
+                </Section>
+                {(endTasks.length > 0 || closeoutTasks.length > 0) && (
+                  <Section icon={<Lock size={16} />} title="End of shift — closing">
+                    {endTasks.map((t) => <Row key={t.id} item={t} val={done[t.id]} onToggle={() => toggle(t.id)} />)}
+                    {closeoutTasks.length > 0 && (
+                      <div style={{ marginTop: 8, padding: 10, borderRadius: 12, background: C.wash, border: "1px dashed " + C.line }}>
+                        <div style={{ fontSize: 11, fontWeight: 800, color: C.violet, textTransform: "uppercase", letterSpacing: .4, marginBottom: 4 }}>Lock-up checklist</div>
+                        {closeoutTasks.map((t) => <Row key={t.id} item={t} val={done[t.id]} onToggle={() => toggle(t.id)} flush />)}
+                      </div>
+                    )}
+                  </Section>
+                )}
+                <ReactiveCard />
+              </>
+            )
+          ) : (
+            <ScheduleTab schedA={schedA} schedJ={schedJ} schedD={schedD} sel={sel} setSel={setSel} setTab={setTab}
+              setDay={setDay} clearDay={clearDay} user={user} onReset={hardReset} setToast={setToast} />
+          )}
+        </div>
+      </div>
+      {toast && <div style={{ position: "fixed", bottom: 86, left: "50%", transform: "translateX(-50%)", background: C.ink, color: "#fff", padding: "10px 16px", borderRadius: 999, fontSize: 13, fontWeight: 600, zIndex: 50, boxShadow: "0 8px 24px rgba(0,0,0,.25)" }}>{toast}</div>}
+      <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "#fff", borderTop: "1px solid " + C.line, zIndex: 40 }}>
+        <div style={{ maxWidth: 480, margin: "0 auto", display: "grid", gridTemplateColumns: "1fr 1fr 1.25fr", gap: 6, padding: "8px 12px calc(8px + env(safe-area-inset-bottom))" }}>
+          <NavTab active={tab === "today"} onClick={() => setTab("today")} icon={<ListChecks size={18} />} label="Today" />
+          <NavTab active={tab === "schedule"} onClick={() => setTab("schedule")} icon={<CalendarDays size={18} />} label="Schedule" />
+          {ups && !ups.checkedBy
+            ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 12, fontWeight: 800, fontSize: 13, color: C.violet, background: C.wash, fontVariantNumeric: "tabular-nums" }}><Truck size={16} /> {(() => { const l = Math.max(0, Math.floor((ups.end - nowTick) / 1000)); return String(Math.floor(l / 60)).padStart(2, "0") + ":" + String(l % 60).padStart(2, "0"); })()}</div>
+            : <button onClick={() => { const n = { ackBy: user, ackAt: Date.now(), end: Date.now() + 45 * 60000 }; setUps(n); sset("rsa3v2_ups", n); }} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, border: "none", borderRadius: 12, cursor: "pointer", fontWeight: 700, fontSize: 13, color: "#fff", background: "linear-gradient(135deg, " + C.violet + ", " + C.accent + ")" }}><Truck size={17} /> UPS arrived</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+/* ---------------- components ---------------- */
+const navBtn = { background: "rgba(255,255,255,.16)", border: "none", color: "#fff", width: 34, height: 34, borderRadius: 10, display: "grid", placeItems: "center", cursor: "pointer" };
+const cardBox = { background: C.card, border: "1px solid " + C.line, borderRadius: 16, padding: 14, marginBottom: 14, boxShadow: "0 2px 10px rgba(44,24,70,.04)" };
+const timeInput = { fontSize: 13, fontWeight: 600, fontVariantNumeric: "tabular-nums", border: "1px solid " + C.line, borderRadius: 8, padding: "5px 6px", color: C.ink, background: "#fff" };
+function Section({ icon, title, children }) {
+  return (<div style={cardBox}><div className="flex items-center gap-2" style={{ marginBottom: 8, color: C.violet, fontWeight: 800, fontSize: 13, textTransform: "uppercase", letterSpacing: .5 }}>{icon} {title}</div>{children}</div>);
+}
+function Empty() { return <div style={{ color: C.muted, fontSize: 13, padding: "6px 2px" }}>Nothing here for this filter.</div>; }
+function OwnerChip({ name }) {
+  const c = PCOLOR[name] || { fg: C.muted, bg: C.surface };
+  return <span style={{ fontSize: 10, fontWeight: 800, color: c.fg, background: c.bg, padding: "1px 6px", borderRadius: 999, flexShrink: 0 }}>{name}</span>;
+}
+function Row({ item, val, onToggle, sub, flush }) {
+  const done = !!val;
+  const Icon = item.kind === "break" ? Coffee : item.kind === "bopis" ? PackageOpen : null;
+  return (
+    <div style={{ borderBottom: flush ? "none" : "1px solid " + C.surface }}>
+      <button onClick={onToggle} style={{ width: "100%", display: "flex", alignItems: "flex-start", gap: 10, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: flush ? "7px 2px" : "8px 4px" }}>
+        <span style={{ flexShrink: 0, marginTop: 1, width: sub ? 18 : 21, height: sub ? 18 : 21, borderRadius: 7, border: "2px solid " + (done ? C.green : C.line), background: done ? C.green : "#fff", display: "grid", placeItems: "center" }}>{done && <Check size={sub ? 12 : 14} color="#fff" strokeWidth={3} />}</span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: sub ? 13 : 14.5, lineHeight: 1.35, fontWeight: sub ? 500 : 600, color: done ? C.muted : (sub ? C.inkSoft : C.ink), textDecoration: done ? "line-through" : "none" }}>
+              {Icon && <Icon size={13} style={{ display: "inline", marginRight: 5, verticalAlign: -1, color: done ? C.muted : C.violet }} />}
+              {item.label}
+            </span>
+            {!sub && <OwnerChip name={item.owner} />}
+          </span>
+          {done && val.by && <span style={{ display: "block", fontSize: 11, color: C.green, fontWeight: 600, marginTop: 2 }}>✓ {val.by} · {val.at}</span>}
+        </span>
+      </button>
+    </div>
+  );
+}
+function UpsBanner({ ups, now, onDone, onClear }) {
+  const checked = !!ups.checkedBy;
+  const left = Math.max(0, Math.floor((ups.end - now) / 1000));
+  const mm = String(Math.floor(left / 60)).padStart(2, "0"), ss = String(left % 60).padStart(2, "0");
+  const urgent = left <= 300, expired = left === 0;
+  const bg = checked ? "linear-gradient(135deg,#15A34A,#0E8C8A)" : expired ? C.red : urgent ? "linear-gradient(135deg,#DC2654,#E08A00)" : "linear-gradient(135deg, " + C.violet + ", " + C.accent + ")";
+  return (
+    <div style={{ margin: "12px 14px 0", padding: "12px 14px", borderRadius: 14, color: "#fff", background: bg, boxShadow: "0 6px 18px rgba(110,43,217,.22)" }}>
+      {checked ? (
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2"><Check size={20} strokeWidth={3} /><div><div style={{ fontSize: 13, fontWeight: 800 }}>Packages checked in by {ups.checkedBy}</div><div style={{ fontSize: 12, opacity: .9, fontVariantNumeric: "tabular-nums" }}>at {fmt(new Date(ups.checkedAt).getHours() * 60 + new Date(ups.checkedAt).getMinutes())}</div></div></div>
+          <button onClick={onClear} style={upsBtn}>Clear</button>
+        </div>
+      ) : (
+        <>
+          <div style={{ fontSize: 12, fontWeight: 700, opacity: .92 }}>UPS acknowledged by {ups.ackBy} at {fmt(new Date(ups.ackAt).getHours() * 60 + new Date(ups.ackAt).getMinutes())}</div>
+          <div className="flex items-center justify-between" style={{ marginTop: 4 }}>
+            <div className="flex items-center gap-2"><Truck size={20} /><div><div style={{ fontSize: 22, fontWeight: 900, fontVariantNumeric: "tabular-nums", letterSpacing: 1, lineHeight: 1 }}>{mm}:{ss}</div><div style={{ fontSize: 11, opacity: .9 }}>{expired ? "window is up" : "left to check in UPS packages"}</div></div></div>
+            <button onClick={onDone} style={upsBtn}>Done</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+const upsBtn = { background: "rgba(255,255,255,.24)", border: "none", color: "#fff", padding: "8px 14px", borderRadius: 10, fontWeight: 700, cursor: "pointer", fontSize: 13 };
+function OffDay({ scheds, todayISO, sel, onPick, onAdd }) {
+  const all = scheds.flat().filter((e) => e.date >= todayISO).sort((a, b) => a.date.localeCompare(b.date));
+  const next = all[0]; const d = dateOf(sel);
+  return (
+    <div style={{ ...cardBox, textAlign: "center", padding: "30px 18px" }}>
+      <div style={{ width: 52, height: 52, borderRadius: 16, margin: "0 auto 12px", display: "grid", placeItems: "center", background: C.wash, color: C.violet }}><Coffee size={26} /></div>
+      <div style={{ fontWeight: 800, fontSize: 17 }}>No one scheduled {sel === todayISO ? "today" : "on " + DOW[d.getDay()] + " " + MON[d.getMonth()] + " " + d.getDate()}</div>
+      <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4 }}>Add shifts in the Schedule tab, or pick another day.</div>
+      <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap", marginTop: 16 }}>
+        <button onClick={onAdd} style={{ display: "flex", alignItems: "center", gap: 7, background: C.violet, color: "#fff", border: "none", borderRadius: 12, padding: "10px 18px", fontWeight: 700, cursor: "pointer" }}>
+          <Plus size={16} /> Add a shift
+        </button>
+        {next && <button onClick={() => onPick(next.date)} style={{ background: "#fff", color: C.violet, border: "1px solid " + C.line, borderRadius: 12, padding: "10px 18px", fontWeight: 700, cursor: "pointer" }}>Next shift → {DOW[dateOf(next.date).getDay()]} {MON[dateOf(next.date).getMonth()]} {dateOf(next.date).getDate()}</button>}
+      </div>
+    </div>
+  );
+}
+function ReactiveCard() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={cardBox}>
+      <button onClick={() => setOpen((o) => !o)} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", background: "transparent", border: "none", cursor: "pointer", color: C.violet, fontWeight: 800, fontSize: 13, textTransform: "uppercase", letterSpacing: .5 }}>
+        <span className="flex items-center gap-2"><Sparkles size={16} /> Customer tasks (reference)</span>
+        <span style={{ transform: open ? "rotate(90deg)" : "none", transition: "transform .2s" }}><ChevronRight size={18} /></span>
+      </button>
+      {open && <ul style={{ margin: "10px 0 0", padding: 0, listStyle: "none" }}>{REACTIVE.map((t, i) => <li key={i} style={{ display: "flex", gap: 9, padding: "6px 2px", fontSize: 13.5, color: C.inkSoft, borderBottom: "1px solid " + C.surface }}><span style={{ color: C.violet2, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{i + 1}.</span> {t}</li>)}</ul>}
+    </div>
+  );
+}
+/* Month calendar + manual day editor (per person) */
+function ScheduleTab({ schedA, schedJ, schedD, sel, setSel, setTab, setDay, clearDay, user, onReset, setToast }) {
+  const [confirm, setConfirm] = useState(false);
+  const [who, setWho] = useState(user || "Akil");
+  const selDate = dateOf(sel);
+  const [viewY, setViewY] = useState(selDate.getFullYear());
+  const [viewM, setViewM] = useState(selDate.getMonth());
+  const schedOf = (n) => (n === "Akil" ? schedA : n === "Justin" ? schedJ : schedD);
+  const mapOf = (n) => { const m = {}; schedOf(n).forEach((e) => (m[e.date] = e)); return m; };
+  const maps = { Akil: mapOf("Akil"), Justin: mapOf("Justin"), Dasja: mapOf("Dasja") };
+  const entry = maps[who][sel];
+  const [start, setStart] = useState(entry ? entry.start : "09:30");
+  const [end, setEnd] = useState(entry ? entry.end : "18:00");
+  useEffect(() => {
+    const e = schedOf(who).find((x) => x.date === sel);
+    setStart(e ? e.start : "09:30");
+    setEnd(e ? e.end : "18:00");
+  }, [sel, who, schedA, schedJ, schedD]);
+  const monthStart = new Date(viewY, viewM, 1);
+  const daysInMonth = new Date(viewY, viewM + 1, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < monthStart.getDay(); i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(viewY, viewM, d));
+  const stepMonth = (delta) => {
+    let m = viewM + delta, y = viewY;
+    if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; }
+    setViewM(m); setViewY(y);
+  };
+  const valid = toMin(end) > toMin(start);
+  const wd = selDate.getDay();
+  const presets = wd === 0
+    ? [["Opening", "11:30", "17:15"], ["Closing", "12:00", "17:15"]]
+    : [["Opening", "09:30", "18:00"], ["Count day", "09:00", "17:30"], ["Closing", "11:00", "19:15"]];
+  const list = (name) => {
+    const sched = schedOf(name); const c = PCOLOR[name];
+    return (
+      <div style={cardBox}>
+        <div style={{ color: c.fg, fontWeight: 800, fontSize: 13, textTransform: "uppercase", letterSpacing: .5, marginBottom: 6 }}>{name}'s shifts</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {sched.map((e) => { const d = dateOf(e.date); const isSel = e.date === sel && who === name;
+            return (
+              <div key={e.date} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 6px", borderRadius: 10, background: isSel ? C.wash : "transparent" }}>
+                <button onClick={() => { setSel(e.date); setWho(name); setViewY(d.getFullYear()); setViewM(d.getMonth()); }}
+                  style={{ display: "flex", alignItems: "center", gap: 9, flex: 1, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
+                  <span style={{ width: 42, flexShrink: 0 }}>
+                    <span style={{ display: "block", fontSize: 10.5, color: C.muted, fontWeight: 700 }}>{DOW[d.getDay()]}</span>
+                    <span style={{ display: "block", fontSize: 15, fontWeight: 800, color: C.ink }}>{d.getDate()}</span>
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: C.inkSoft, fontVariantNumeric: "tabular-nums" }}>{fmt(toMin(e.start))} – {fmt(toMin(e.end))}</span>
+                </button>
+                <button onClick={() => clearDay(name, e.date)} title="Mark off" style={{ background: "transparent", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}><Trash2 size={15} /></button>
+              </div>
+            );
+          })}
+          {!sched.length && <div style={{ color: C.muted, fontSize: 12.5, textAlign: "center", padding: 12 }}>No shifts yet for {name} — tap a day above to add one.</div>}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <>
+      {/* who am I editing */}
+      <div style={cardBox}>
+        <div style={{ color: C.violet, fontWeight: 800, fontSize: 13, textTransform: "uppercase", letterSpacing: .5, marginBottom: 8 }}>Editing schedule for</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+          {PEOPLE.map((n) => {
+            const c = PCOLOR[n]; const on = who === n;
+            return (
+              <button key={n} onClick={() => setWho(n)} style={{
+                padding: "10px 0", borderRadius: 12, cursor: "pointer", fontWeight: 800, fontSize: 13.5,
+                border: on ? "2px solid " + c.bar : "1px solid " + C.line,
+                background: on ? c.bg : "#fff", color: on ? c.fg : C.muted,
+              }}>{n}</button>
+            );
+          })}
+        </div>
+      </div>
+      {/* month calendar */}
+      <div style={cardBox}>
+        <div className="flex items-center justify-between" style={{ marginBottom: 10 }}>
+          <button onClick={() => stepMonth(-1)} style={{ background: C.wash, border: "none", color: C.violet, width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", cursor: "pointer" }}><ChevronLeft size={16} /></button>
+          <div style={{ fontWeight: 800, fontSize: 14.5 }}>{MON[viewM]} {viewY}</div>
+          <button onClick={() => stepMonth(1)} style={{ background: C.wash, border: "none", color: C.violet, width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", cursor: "pointer" }}><ChevronRight size={16} /></button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3, marginBottom: 4 }}>
+          {DOW.map((d) => <div key={d} style={{ textAlign: "center", fontSize: 10.5, fontWeight: 800, color: C.muted }}>{d[0]}</div>)}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3 }}>
+          {cells.map((d, i) => {
+            if (!d) return <div key={"e" + i} />;
+            const iso = isoOf(d);
+            const hasMe = !!maps[who][iso];
+            const isSel = iso === sel;
+            const isToday = iso === isoOf(new Date());
+            const c = PCOLOR[who];
+            return (
+              <button key={iso} onClick={() => setSel(iso)} style={{
+                aspectRatio: "1", borderRadius: 10, cursor: "pointer", position: "relative",
+                border: isSel ? "2px solid " + c.bar : isToday ? "1px dashed " + C.violet2 : "1px solid " + C.line,
+                background: hasMe ? (isSel ? c.bar : c.bg) : (isSel ? C.surface : "#fff"),
+                color: hasMe && isSel ? "#fff" : hasMe ? c.fg : C.inkSoft,
+                fontWeight: hasMe ? 800 : 600, fontSize: 13, display: "grid", placeItems: "center", padding: 0,
+              }}>
+                {d.getDate()}
+                {!isSel && (
+                  <span style={{ position: "absolute", bottom: 3, display: "flex", gap: 2 }}>
+                    {PEOPLE.filter((n) => maps[n][iso]).map((n) => (
+                      <span key={n} style={{ width: 4, height: 4, borderRadius: 999, background: PCOLOR[n].bar }} />
+                    ))}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 10, fontSize: 11, color: C.muted }}>
+          {PEOPLE.map((n) => (
+            <span key={n} className="flex items-center gap-2"><span style={{ width: 6, height: 6, borderRadius: 999, background: PCOLOR[n].bar, display: "inline-block" }} /> {n}</span>
+          ))}
+          <span>· no dot = off</span>
+        </div>
+      </div>
+      {/* day editor */}
+      <div style={cardBox}>
+        <div className="flex items-center justify-between" style={{ marginBottom: 10 }}>
+          <div>
+            <div style={{ color: PCOLOR[who].fg, fontWeight: 800, fontSize: 13, textTransform: "uppercase", letterSpacing: .5 }}>
+              {entry ? "Edit " + who + "'s shift" : "Add " + who + "'s shift"}
+            </div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: C.ink, marginTop: 2 }}>{DOWLONG[selDate.getDay()]}, {MON[selDate.getMonth()]} {selDate.getDate()}</div>
+          </div>
+          <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 9px", borderRadius: 999, background: entry ? PCOLOR[who].bg : C.surface, color: entry ? PCOLOR[who].fg : C.muted }}>
+            {entry ? "Scheduled" : "Off"}
+          </span>
+        </div>
+        <div className="flex items-center gap-8" style={{ gap: 8, marginBottom: 10 }}>
+          <label style={{ flex: 1 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 3 }}>Start</div>
+            <input type="time" value={start} onChange={(e) => setStart(e.target.value)} style={{ ...timeInput, width: "100%" }} />
+          </label>
+          <label style={{ flex: 1 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 3 }}>End</div>
+            <input type="time" value={end} onChange={(e) => setEnd(e.target.value)} style={{ ...timeInput, width: "100%" }} />
+          </label>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+          {presets.map(([label, s, e]) => (
+            <button key={label} onClick={() => { setStart(s); setEnd(e); }}
+              style={{ fontSize: 11.5, fontWeight: 700, color: PCOLOR[who].fg, background: PCOLOR[who].bg, border: "none", borderRadius: 999, padding: "5px 11px", cursor: "pointer" }}>
+              {label} · {fmt(toMin(s))}–{fmt(toMin(e))}
+            </button>
+          ))}
+        </div>
+        {!valid && <div style={{ display: "flex", gap: 8, fontSize: 12.5, color: C.red, background: "#FCEAF0", padding: 9, borderRadius: 10, marginBottom: 10 }}><AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} /> End time must be after start time.</div>}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button disabled={!valid} onClick={() => { setDay(who, sel, start, end); setToast("Saved " + who + " · " + MON[selDate.getMonth()] + " " + selDate.getDate()); }}
+            style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "11px 0", borderRadius: 12, border: "none", cursor: valid ? "pointer" : "default", color: "#fff", fontWeight: 700, background: PCOLOR[who].bar, opacity: valid ? 1 : .5 }}>
+            <Check size={16} /> {entry ? "Save shift" : "Add shift"}
+          </button>
+          {entry && (
+            <button onClick={() => { clearDay(who, sel); setToast(who + " off on " + MON[selDate.getMonth()] + " " + selDate.getDate()); }}
+              style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "11px 14px", borderRadius: 12, border: "1px solid " + C.line, cursor: "pointer", color: C.inkSoft, fontWeight: 700, background: "#fff" }}>
+              <Coffee size={16} /> Mark off
+            </button>
+          )}
+        </div>
+      </div>
+      {PEOPLE.map((n) => <div key={n}>{list(n)}</div>)}
+      <div style={{ ...cardBox, borderColor: "#F3D6DF" }}>
+        <div style={{ fontWeight: 800, fontSize: 13, color: C.red, marginBottom: 4 }}>Reset planner</div>
+        <p style={{ fontSize: 12.5, color: C.muted, margin: "0 0 10px" }}>Wipes all three schedules and all progress and returns the app to a brand-new state. Can't be undone.</p>
+        {!confirm
+          ? <button onClick={() => setConfirm(true)} style={{ display: "flex", alignItems: "center", gap: 8, background: "#fff", color: C.red, border: "1px solid " + C.red, borderRadius: 11, padding: "9px 14px", fontWeight: 700, cursor: "pointer" }}><RotateCcw size={16} /> Reset everything</button>
+          : <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => { onReset(); setConfirm(false); }} style={{ background: C.red, color: "#fff", border: "none", borderRadius: 11, padding: "9px 14px", fontWeight: 800, cursor: "pointer" }}>Yes, reset</button>
+              <button onClick={() => setConfirm(false)} style={{ background: "#fff", color: C.muted, border: "1px solid " + C.line, borderRadius: 11, padding: "9px 14px", fontWeight: 700, cursor: "pointer" }}>Cancel</button>
+            </div>}
+      </div>
+    </>
+  );
+}
+function NavTab({ active, onClick, icon, label }) {
+  return (<button onClick={onClick} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, background: "transparent", border: "none", cursor: "pointer", color: active ? C.violet : C.muted, fontWeight: active ? 800 : 600, fontSize: 11, padding: "4px 0" }}>{icon} {label}</button>);
+}
+
+const root = createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
